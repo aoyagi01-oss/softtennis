@@ -224,6 +224,19 @@ input[type=file] { display: block; width: 100%; max-width: 100%; min-height: 44p
 }
 /* 文字を入力している間は、キーボードの上に「登録する」が重ならないようにする */
 main:has(input:focus) .submit-bar { position: static; }
+.last-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--accent-soft);
+  border: 1px solid #9ec9b6;
+  border-radius: 12px;
+  padding: 6px 6px 6px 12px;
+  margin-bottom: 8px;
+  font-size: .88rem;
+}
+.last-box .grow { flex: 1; min-width: 0; }
+.last-box .icon-btn { font-size: 1rem; color: var(--muted); }
 .summary { font-size: .92rem; text-align: center; min-height: 1.4em; margin-bottom: 4px; }
 .summary .w { color: var(--win); font-weight: 700; }
 .summary .l { color: var(--lose); font-weight: 700; }
@@ -247,6 +260,7 @@ details.card summary { cursor: pointer; font-weight: 700; }
 .match .meta { color: var(--muted); font-size: .8rem; }
 .match .sc { font-weight: 800; white-space: nowrap; }
 .tag { display: inline-block; font-size: .72rem; border-radius: 6px; padding: 0 6px; background: var(--warn-soft); color: #8a5a00; font-weight: 700; margin-left: 4px; }
+.tag.dup { background: var(--opp-soft); color: var(--lose); }
 .tag.pending { background: #eceff3; color: var(--muted); }
 
 /* 表 */

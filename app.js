@@ -2,7 +2,7 @@
 // ソフトテニス部 戦績管理アプリ（画面の処理）
 // データは Google スプレッドシート（apps-script/Code.gs）に保存し、この端末にも写しを持っておく
 
-const APP_VERSION = '2026-10-31';
+const APP_VERSION = '2026-12-12';
 const UNKNOWN = '?';
 const UNKNOWN_NAME = '（不明）';
 
@@ -182,6 +182,33 @@ function counts(m, withAbort) {
   return m.result !== '-' && (withAbort || m.end !== '打ち切り');
 }
 
+// 同じ試合かどうかを比べるための文字列（Code.gs の matchSig_ と同じ決め方）。
+// 同じ日・同じ種目・同じ4人なら、どちら側から入力しても（自校対決で相手のペアが入れても）同じになる
+function matchSig(m) {
+  const side = (school, a, b) => school + '|' + [a || '?', b || '?'].sort().join('+');
+  const sides = [side(DB.home, m.my1Id, m.my2Id), side(m.oppSchool, m.opp1Id, m.opp2Id)].sort();
+  return [m.date, m.gender, m.event].concat(sides).join('/');
+}
+
+function similarMatches(m) {
+  const sig = matchSig(m);
+  return DB.matches.concat(pending()).filter(x => x.id !== m.id && matchSig(x) === sig);
+}
+
+// 同じ日に同じ組み合わせが2つ以上ある試合の ID（日別などで「重複？」と出す）
+function duplicateIds(list) {
+  const groups = new Map();
+  list.forEach(m => { const k = matchSig(m); groups.set(k, (groups.get(k) || []).concat([m.id])); });
+  return new Set([...groups.values()].filter(g => g.length > 1).flat());
+}
+
+function confirmDuplicate(dups) {
+  const lines = dups.slice(0, 3).map(x => '・' + sideLabel(sidesOf(x)[0]) + ' vs ' + sideLabel(sidesOf(x)[1]) + '　' + scoreText(x) +
+    (x.enteredBy ? '（' + x.enteredBy + 'さんが入力）' : '')).join('\n');
+  return confirm('同じ日に、同じ組み合わせの試合がもう登録されています。\n\n' + lines +
+    '\n\nほかの人がもう入れた同じ試合なら「キャンセル」を押してください（登録しません）。\n別の試合（同じ相手と2回目の対戦など）なら「OK」で登録します。');
+}
+
 // よく組むペア（ペアが変わったときにすぐ切りかわるよう、最近の20試合で数える）
 function partnerFreq(meId) {
   const c = new Map();
@@ -249,7 +276,11 @@ async function flushPending() {
   try {
     for (const m of pending()) {
       try {
-        const r = await callApi('addMatch', { data: m });
+        let r = await callApi('addMatch', { data: m });
+        if (r.duplicates) {
+          if (!confirmDuplicate(r.duplicates)) { setPending(pending().filter(x => x.id !== m.id)); continue; }
+          r = await callApi('addMatch', { data: Object.assign({}, m, { force: true }) });
+        }
         setPending(pending().filter(x => x.id !== m.id));
         addLocalMatch(r.match);
         sent++;
@@ -536,7 +567,19 @@ function entryError() {
   return '';
 }
 
+// 登録した直後に「取り消す」を出す（まちがえたときにその場で消せるように）
+function renderLast() {
+  const el = $('#e-last');
+  const m = F.last && (DB.matches.find(x => x.id === F.last) || pending().find(x => x.id === F.last));
+  if (!m) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = '<span class="grow">✓ 登録しました：' + esc(sideLabel(sidesOf(m)[0]) + ' vs ' + sideLabel(sidesOf(m)[1])) + ' <b>' + esc(scoreText(m)) + '</b></span>' +
+    '<button class="btn small danger" data-act="undoLast" data-v="' + esc(m.id) + '">取り消す</button>' +
+    '<button class="icon-btn" data-act="hideLast" aria-label="閉じる">✕</button>';
+}
+
 function renderSummary() {
+  renderLast();
   const el = $('#e-summary');
   const err = entryError();
   if (err) { el.innerHTML = '<span class="muted">' + esc(err) + '</span>'; return; }
@@ -568,14 +611,32 @@ async function submitMatch(btn) {
   const err = entryError();
   if (err) { toast(err); return; }
   const m = buildMatch();
+  // この端末にある記録で、同じ試合がもう入っていないか先に確かめる
+  const local = similarMatches(m);
+  if (local.length) {
+    if (!confirmDuplicate(local)) { toast('登録しませんでした'); return; }
+    m.force = true;
+  }
   setPending(pending().concat([m]));
   btn.disabled = true;
   btn.textContent = '送信中…';
   try {
-    const r = await callApi('addMatch', { data: m });
+    let r = await callApi('addMatch', { data: m });
+    // ほかの人がさっき入れた試合は、スプレッドシート側で見つかる
+    if (r.duplicates) {
+      if (!confirmDuplicate(r.duplicates)) {
+        setPending(pending().filter(x => x.id !== m.id));
+        r.duplicates.forEach(addLocalMatch);
+        toast('登録しませんでした');
+        return;
+      }
+      m.force = true;
+      r = await callApi('addMatch', { data: m });
+    }
     setPending(pending().filter(x => x.id !== m.id));
     addLocalMatch(r.match);
-    toast('登録しました（' + (m.result === '勝' ? '勝ち' : m.result === '負' ? '負け' : '決着なし') + ' ' + scoreText(m) + '）');
+    // 「登録しました」は「登録する」の上の欄に出す（そこで取り消しもできる）
+    F.last = m.id;
     afterSubmit();
   } catch (e) {
     if (isBadMatchError(e)) {
@@ -583,6 +644,7 @@ async function submitMatch(btn) {
       alert('登録できませんでした：' + e.message);
     } else {
       toast(e.server ? '登録できなかったので「送信待ち」にしました（' + e.message + '）' : '電波が弱いので「送信待ち」にしました。つながったら自動で送ります', 4000);
+      F.last = m.id;
       afterSubmit();
     }
   } finally {
@@ -617,7 +679,7 @@ function matchLine(m, opts) {
   return '<div class="match">' + mark + '<div class="body">' +
     '<div>' + esc(sideLabel(persp.me)) + ' <span class="muted">vs</span> ' + esc(sideLabel(persp.them)) + ' <span class="muted">（' + esc(schoolLabel(persp.them.school, persp.me.school)) + '）</span></div>' +
     '<div class="meta">' + esc(dateLabel(m.date)) + ' ' + esc(m.tournament || '') + (m.format && m.format !== '7' && m.format !== 7 ? ' ・' + m.format + 'ゲーム' : '') + (m.event === 'シングルス' ? ' ・シングルス' : '') + '</div>' +
-    '</div><div class="sc">' + esc(scoreText(m, flip)) + (m.end ? '<span class="tag">打ち切り</span>' : '') + (opts.pending ? '<span class="tag pending">送信待ち</span>' : '') + '</div>' +
+    '</div><div class="sc">' + esc(scoreText(m, flip)) + (m.end ? '<span class="tag">打ち切り</span>' : '') + (opts.pending ? '<span class="tag pending">送信待ち</span>' : '') + (opts.dup ? '<span class="tag dup">重複？</span>' : '') + '</div>' +
     (opts.del ? '<button class="btn small danger" data-act="delMatch" data-v="' + esc(m.id) + '">消す</button>' : '') + '</div>';
 }
 
@@ -625,17 +687,28 @@ function renderRecent() {
   const dev = deviceId();
   const mine = DB.matches.filter(m => m.device === dev).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 30);
   const pend = pending();
-  const h = pend.map(m => matchLine(m, { pending: true })).join('') + mine.map(m => matchLine(m, { del: true })).join('');
+  const dup = duplicateIds(DB.matches.concat(pend));
+  const h = pend.map(m => matchLine(m, { pending: true, del: true, dup: dup.has(m.id) })).join('') + mine.map(m => matchLine(m, { del: true, dup: dup.has(m.id) })).join('');
   $('#e-recent').innerHTML = h || '<p class="muted">まだありません。</p>';
 }
 
 async function deleteMatch(id) {
-  const m = DB.matches.find(x => x.id === id);
+  const p = pending().find(x => x.id === id);
+  const m = DB.matches.find(x => x.id === id) || p;
   if (!m || !confirm(dateLabel(m.date) + '　' + sideLabel(sidesOf(m)[0]) + ' vs ' + sideLabel(sidesOf(m)[1]) + '　' + scoreText(m) + '\nこの試合を消しますか？')) return;
+  if (p) {
+    // まだ送っていない試合は、この端末から消すだけ
+    setPending(pending().filter(x => x.id !== id));
+    if (F.last === id) F.last = '';
+    toast('消しました');
+    renderTab();
+    return;
+  }
   try {
     await callApi('deleteMatch', { id, device: deviceId() });
     DB.matches = DB.matches.filter(x => x.id !== id);
     reindex();
+    if (F.last === id) F.last = '';
     toast('消しました');
     renderTab();
   } catch (e) {
@@ -734,6 +807,8 @@ async function onEntryAction(act, v, btn) {
     case 'abortResult': F.result = v; break;
     case 'submit': submitMatch(btn); return;
     case 'delMatch': deleteMatch(v); return;
+    case 'undoLast': deleteMatch(v); return;
+    case 'hideLast': F.last = ''; renderLast(); return;
     case 'backToPdf': F.fromPdf = null; showTab('pdf'); return;
     default: return;
   }
@@ -900,7 +975,10 @@ function renderDaily() {
   $('#d-date').value = dailyDate;
   $('#d-dates').innerHTML = dates.slice(0, 10).map(d => chip('dDate', d, dateLabel(d), { on: d === dailyDate })).join('');
   const ms = DB.matches.filter(m => m.date === dailyDate);
-  let h = '';
+  const dup = duplicateIds(ms);
+  const admin = !!store.get('admin');
+  const canDel = m => admin || m.device === deviceId();
+  let h = dup.size ? '<div class="sync">同じ組み合わせの試合が2回入っているところがあります（「重複？」の印）。同じ試合なら、入力した人か先生が消してください。</div>' : '';
   ['男子', '女子'].forEach(g => {
     const gm = ms.filter(m => m.gender === g);
     if (!gm.length) return;
@@ -917,7 +995,9 @@ function renderDaily() {
           const partner = s.me.ids.filter(x => x !== p.id).map(x => pName(x)).join('');
           const r = s.me.res === '勝' ? '<span class="w">○</span>' : s.me.res === '負' ? '<span class="l">●</span>' : '△';
           return '<div class="m">' + r + ' ' + esc(scoreText(m, s.flip)) + (m.end ? '（打ち切り）' : '') + (partner ? '　ペア：' + esc(partner) : '') +
-            '　vs ' + esc(schoolLabel(s.them.school)) + ' ' + esc(sideLabel(s.them)) + (m.tournament ? ' <span class="muted">' + esc(m.tournament) + '</span>' : '') + '</div>';
+            '　vs ' + esc(schoolLabel(s.them.school)) + ' ' + esc(sideLabel(s.them)) + (m.tournament ? ' <span class="muted">' + esc(m.tournament) + '</span>' : '') +
+            (dup.has(m.id) ? ' <span class="tag dup">重複？' + (m.enteredBy ? '（' + esc(m.enteredBy) + 'さん入力）' : '') + '</span>' : '') +
+            (dup.has(m.id) && canDel(m) ? ' <button class="btn small danger no-print" data-act="delMatch" data-v="' + esc(m.id) + '">消す</button>' : '') + '</div>';
         }).join('') + '</div>';
     }).join('') + '</div>';
   });

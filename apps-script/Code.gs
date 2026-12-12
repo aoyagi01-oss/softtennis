@@ -34,7 +34,7 @@ function doGet(e) {
       case 'check': out = { homeSchool: HOME_SCHOOL }; break;
       case 'checkAdmin': checkAdmin_(p.admin, true); out = {}; break;
       case 'data': out = { homeSchool: HOME_SCHOOL, players: readAll_(PLAYER_SHEET), matches: readAll_(MATCH_SHEET), today: today_() }; break;
-      case 'addMatch': out = { match: withLock_(function () { return addMatch_(data); }) }; break;
+      case 'addMatch': out = withLock_(function () { return addMatch_(data); }); break;
       case 'deleteMatch': out = withLock_(function () { return deleteMatch_(p.id, p.device, isAdmin); }); break;
       case 'addPlayer': out = { player: withLock_(function () { return addPlayer_(data); }) }; break;
       case 'updatePlayer': needAdmin_(isAdmin); out = { player: withLock_(function () { return updatePlayer_(data); }) }; break;
@@ -222,8 +222,9 @@ function addMatch_(m) {
   if (!m) throw new Error('試合の内容がありません');
   const id = clean_(m.id, 40) || newId_('M');
   // 電波が悪いときの再送で、同じ試合が2回入らないようにする
-  const existing = readAll_(MATCH_SHEET).filter(function (x) { return x.id === id; })[0];
-  if (existing) return existing;
+  const all = readAll_(MATCH_SHEET);
+  const existing = all.filter(function (x) { return x.id === id; })[0];
+  if (existing) return { match: existing };
   const date = normDate_(m.date);
   if (!date) throw new Error('試合日を選んでください');
   const event = m.event === 'シングルス' ? 'シングルス' : 'ダブルス';
@@ -245,8 +246,21 @@ function addMatch_(m) {
     my1Id: clean_(m.my1Id, 40), my2Id: clean_(m.my2Id, 40), opp1Id: clean_(m.opp1Id, 40), opp2Id: clean_(m.opp2Id, 40),
     enteredBy: clean_(m.enteredBy), device: clean_(m.device, 40), createdAt: now_()
   };
+  // ほかの人がもう同じ試合を入れていないか（同じ日・同じ種目・同じ4人）。入れた人が「別の試合」と確かめたとき（force）は登録する
+  if (!m.force) {
+    const sig = matchSig_(row);
+    const dups = all.filter(function (x) { return matchSig_(x) === sig; });
+    if (dups.length) return { duplicates: dups };
+  }
   append_(MATCH_SHEET, [row]);
-  return row;
+  return { match: row };
+}
+
+// 同じ試合かどうかを比べるための文字列。どちら側から入力しても（自校対決で相手のペアが入れても）同じになる
+function matchSig_(m) {
+  const side = function (school, a, b) { return school + '|' + [a || '?', b || '?'].sort().join('+'); };
+  const sides = [side(HOME_SCHOOL, m.my1Id, m.my2Id), side(m.oppSchool, m.opp1Id, m.opp2Id)].sort();
+  return [m.date, m.gender, m.event].concat(sides).join('/');
 }
 
 function deleteMatch_(id, device, isAdmin) {
